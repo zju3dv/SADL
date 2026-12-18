@@ -33,6 +33,7 @@ if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 import action_history as ch  # noqa: E402
 import checks as val  # noqa: E402
+from episode_sampling import sample_episode_starts  # noqa: E402
 
 SPEC = json.loads(Path(os.environ["EVAL_SPEC"]).read_text()) if os.environ.get("EVAL_SPEC") else {}
 
@@ -62,16 +63,6 @@ def img_transform(cfg):
             transforms.Resize(size=cfg.eval.img_size),
         ]
     )
-
-
-def get_episodes_length(dataset, episodes):
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    episode_idx = dataset.get_col_data(col_name)
-    step_idx = dataset.get_col_data("step_idx")
-    lengths = []
-    for ep_id in episodes:
-        lengths.append(np.max(step_idx[episode_idx == ep_id]) + 1)
-    return np.array(lengths)
 
 
 def get_dataset(cfg, dataset_name):
@@ -120,8 +111,6 @@ def run(cfg: DictConfig):
         split_manifest = load_episode_split_manifest(episode_manifest_path, dataset=dataset)
         stats_episode_ids = split_manifest["split_arrays"]["train"]
     stats_dataset = dataset
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    ep_indices, _ = np.unique(stats_dataset.get_col_data(col_name), return_index=True)
 
     process = {}
     for col in cfg.dataset.keys_to_cache:
@@ -195,18 +184,9 @@ def run(cfg: DictConfig):
             {"manifest": split_manifest["path"], "split": requested_split, "episodes": eval_episodes.tolist(),
              "start_steps": eval_start_idx.tolist()}, sort_keys=True))
     else:
-        episode_len = get_episodes_length(dataset, ep_indices)
-        max_start_idx = episode_len - cfg.eval.goal_offset_steps - 1
-        max_start_idx_dict = {ep_id: max_start_idx[i] for i, ep_id in enumerate(ep_indices)}
-        max_start_per_row = np.array([max_start_idx_dict[ep_id] for ep_id in dataset.get_col_data(col_name)])
-        valid_mask = dataset.get_col_data("step_idx") <= max_start_per_row
-        valid_indices = np.nonzero(valid_mask)[0]
-        print(valid_mask.sum(), "valid starting points found for evaluation.")
-        random_episode_indices = g.choice(len(valid_indices) - 1, size=cfg.eval.num_eval, replace=False)
-        random_episode_indices = np.sort(valid_indices[random_episode_indices])
-        print(random_episode_indices)
-        eval_episodes = dataset.get_row_data(random_episode_indices)[col_name]
-        eval_start_idx = dataset.get_row_data(random_episode_indices)["step_idx"]
+        eval_episodes, eval_start_idx = sample_episode_starts(
+            dataset, g, cfg.eval.num_eval, cfg.eval.goal_offset_steps
+        )
 
     if len(eval_episodes) < cfg.eval.num_eval:
         raise ValueError("Not enough episodes with sufficient length for evaluation.")
