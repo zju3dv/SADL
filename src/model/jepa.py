@@ -265,9 +265,15 @@ class JEPA(nn.Module):
         prediction = self.predict(
             embedding_context, self.action_encoder(action_context)
         )[:, -1:]
+        # Training pairs each latent with the action taken from it, so the
+        # executed action replaces the current latent's slot. The new latent's
+        # slot starts as a copy of it: the actor reads it as the previous
+        # action, and the next step overwrites it with the action taken there.
+        aligned = action_history.clone()
+        aligned[:, -1] = action
         return (
             torch.cat([embedding_history, prediction], dim=1),
-            torch.cat([action_history, action[:, None]], dim=1),
+            torch.cat([aligned, action[:, None]], dim=1),
         )
 
     def _encode_goal(self, info: dict) -> torch.Tensor:
