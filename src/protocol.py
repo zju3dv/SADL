@@ -56,6 +56,13 @@ def validate(c):
         raise ValueError('epochs must be >= 1')
 
 
+def logging_schedule(step, start, steps, log_every):
+    """Return (write_metrics, compute_spectrum) for a zero-based optimizer step."""
+    completed = step + 1
+    spectrum = step == start or completed % 500 == 0 or completed == steps
+    return spectrum or completed % log_every == 0, spectrum
+
+
 def learning_rate(c, step, steps):
     if c['scheduler'] == 'constant':
         return c['lr']

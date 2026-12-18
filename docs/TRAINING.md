@@ -62,7 +62,9 @@ TwoRoom.
 `runs/<cell>/` contains
 
 - `contract.json`: the exact configuration of the run;
-- `metrics.jsonl`: loss terms, SIGReg and SADL values, gradient norm and throughput every 50 steps;
+- `metrics.jsonl`: loss terms, SIGReg and SADL values, gradient norm and throughput every 50 steps.
+  The first step (including after resume), every 500th step and the final step also report
+  `h_effective_rank`, `z_effective_rank`, `h_variance` and `z_variance` over the global batch.
 - `last.ckpt`: full training state, written every 1,000 steps;
 - `exports/<task>/`: `weights_epoch_1.pt`, `config.yaml`, `action_stats.json` for evaluation;
 - `COMPLETE.json`: written when the epoch finishes.

@@ -14,7 +14,7 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader
 
-from protocol import FOUR, learning_rate, read_cell
+from protocol import FOUR, learning_rate, logging_schedule, read_cell
 from sampling import GlobalBatches, IndexedSubset, MixedDataset, collate_mixed, epoch_order, save_split
 from engine import RUNTIME, MixedModel, OverlappedGradientSum, backward_step, sum_gradients
 from normalization import STEP_LAYOUT
@@ -321,7 +321,9 @@ def run(args):
                       'global_positions': b['position'].tolist()}
                      for b in batches]
             atomic_json(out / f'first_batch_rank{rank}.json', audit)
-        metrics = backward_step(model, batches, step)
+        write_metrics, spectrum = logging_schedule(step, start, sampler.steps, c['log_every'])
+        # H and Z are already gathered on every rank. Only the writer needs their spectra.
+        metrics = backward_step(model, batches, step, log_spectrum=spectrum and rank == 0)
         if reducer is not None:
             reducer.finish()
         else:
@@ -331,7 +333,7 @@ def run(args):
             if 'nonfinite' in STEP_LAYOUT else ~torch.isfinite(grad_norm)
         optimizer.step()
         counts += metrics['task_counts']
-        if (step + 1) % c['log_every'] == 0 or step == start or step + 1 == sampler.steps:
+        if write_metrics:
             torch.cuda.synchronize()
             if 'nonfinite' in STEP_LAYOUT and bool(STEP_LAYOUT.pop('nonfinite').item()):
                 raise FloatingPointError(f'Non-finite objective or gradient before step {step + 1}')

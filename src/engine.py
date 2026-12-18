@@ -242,7 +242,7 @@ def autocast_for(model):
                           enabled=model.contract['precision'] == 'bf16')
 
 
-def backward_step(model, batches, step):
+def backward_step(model, batches, step, *, log_spectrum):
     for normalizer in norms(model):
         normalizer.begin_step()
     device = next(model.parameters()).device
@@ -323,7 +323,7 @@ def backward_step(model, batches, step):
     diagnostics['global_count'] = count
     diagnostics['task_counts'] = task_counts
     diagnostics['task_metrics'] = metrics
-    if step % 500 == 0:
+    if log_spectrum:
         with torch.no_grad():
             for name, value in [('h', all_h), ('z', all_z)]:
                 flat = value.detach().float().flatten(0, 1)
