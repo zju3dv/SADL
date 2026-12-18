@@ -30,26 +30,41 @@ DATASETS = dict(pusht=('pusht_expert_train.h5', 'pusht_expert_train.h5'),
 PLANNERS = dict(direct='direct', guarded_a='guarded_a', cem='cem')
 
 
-def run_seed(a, seed, work):
-    ckpt = a.checkpoint.resolve()
-    cache = work / 'cache'
+def _link(link, source):
+    """Point link at source, replacing whatever an earlier run left there."""
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(source)
+
+
+def stage_inputs(checkpoint, data_dir, cache):
+    """Link this checkpoint and the datasets into the stable-worldmodel cache folder."""
+    ckpt = checkpoint.resolve()
     policy = cache / 'checkpoints' / 'model'
     policy.mkdir(parents=True, exist_ok=True)
+    # A reused work folder may still hold links to another checkpoint.
+    for old in policy.iterdir():
+        old.unlink()
     for f in ckpt.iterdir():
-        target = policy / f.name
-        if not target.exists():
-            target.symlink_to(f)
+        # Skip folders, such as the eval_<planner>_seed<n> work folders written next to the checkpoint.
+        if f.is_file():
+            _link(policy / f.name, f)
     # The released checkpoints ship config.yaml, but stable-worldmodel's load_pretrained reads config.json.
     config_json = policy / 'config.json'
     if not config_json.exists() and (ckpt / 'config.yaml').exists():
         config_json.write_text(json.dumps(yaml.safe_load((ckpt / 'config.yaml').read_text())))
     data = cache / 'datasets'
     for task, (file, name) in DATASETS.items():
-        link = data / name
-        source = a.data_dir.resolve() / file
-        if source.exists() and not link.exists():
+        source = data_dir.resolve() / file
+        if source.exists():
+            link = data / name
             link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(source)
+            _link(link, source)
+
+
+def run_seed(a, seed, work):
+    cache = work / 'cache'
+    stage_inputs(a.checkpoint, a.data_dir, cache)
     intact = a.planner != 'cem'
     spec = dict(history=dict(n_blocks=1, block_size=5) if intact else None, no_history_placeholder='nan',
                 action_scaler=None, source_roots=[str(MODEL)])
