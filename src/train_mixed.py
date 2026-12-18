@@ -197,9 +197,10 @@ def export_models(out, model, cfgs, c):
         # Deployment uses ordinary visual BN and the same normalization-free
         # prediction MLP, instantiated from this exported model configuration.
         link = target / 'weights_epoch_1.pt'
-        if link.exists():
+        if link.is_symlink() or link.exists():
             link.unlink()
-        link.symlink_to(shared)
+        # Relative, so exports stay loadable after the run folder is moved or copied.
+        link.symlink_to(os.path.relpath(shared, target))
         atomic_json(target / 'config.json', OmegaConf.to_container(cfg.model, resolve=True))
         OmegaConf.save(cfg.model, target / 'config.yaml', resolve=True)
         atomic_json(target / 'action_stats.json', json.loads((out / 'action_stats' / f'{task}.json').read_text()))
