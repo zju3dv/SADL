@@ -34,6 +34,15 @@ def gather_rows(value):
     return torch.cat([v[:n] for v, n in zip(gathered, sizes)])
 
 
+def pack_task_metrics(task_ids, values, num_tasks):
+    """Return one fixed-size row of [window count, metric sums...] per task."""
+    # A fixed mask avoids data-dependent output sizes from bincount and boolean
+    # indexing on CUDA. FP32 represents the per-step counts (<= 256) exactly.
+    rows = torch.cat((torch.ones_like(values[:, :1]), values), dim=1)
+    mask = torch.arange(num_tasks, device=task_ids.device)[:, None] == task_ids[None, :]
+    return torch.where(mask[:, :, None], rows[None], 0.).sum(1, dtype=torch.float32)
+
+
 class MixedModel(nn.Module):
     def __init__(self, models, cfgs, contract):
         super().__init__()
@@ -146,7 +155,7 @@ class MixedModel(nn.Module):
             empty = z.sum() * 0
             if self.contract['pred_proj_norm'] == 'batch' and self.training:
                 empty = empty + model.pred_proj(z.new_zeros((0, z.shape[-1]))).sum() * 0
-            return empty, {i: z.new_zeros(5) for i in range(len(self.cfgs))}
+            return empty, z.new_zeros((len(self.cfgs), 6), dtype=torch.float32)
         action = F.pad(batch['action'], (0, model.max_action_dim - batch['action'].shape[-1]))
         previous = F.pad(batch['previous_action'], (0, model.max_action_dim - batch['previous_action'].shape[-1]))
         encoded = model.action_encoder(torch.cat((action, previous), 1))
@@ -176,8 +185,7 @@ class MixedModel(nn.Module):
         local_mae, goal_mae = mae.chunk(2)
         loss = pred + cfg.loss.intent.local_weight * local_nll + cfg.loss.intent.goal_weight * goal_nll
         values = torch.stack((pred, local_nll, goal_nll, local_mae, goal_mae), 1).detach()
-        metrics = {i: values[batch['task_id'] == i].sum(0) for i in range(len(self.cfgs))}
-        return loss.sum() / global_count, metrics
+        return loss.sum() / global_count, pack_task_metrics(batch['task_id'], values, len(self.cfgs))
 
     def _regularize_group(self, h, z, step):
         shape = (len(h), h.shape[1])
@@ -247,15 +255,11 @@ def backward_step(model, batches, step, *, log_spectrum):
         normalizer.begin_step()
     device = next(model.parameters()).device
     count = sum(global_count(batch, device) for batch in batches)
-    metrics = {i: torch.zeros(5, device=device) for i in range(len(model.cfgs))}
-    task_counts = torch.zeros(len(model.cfgs), device=device, dtype=torch.long)
-    for batch in batches:
-        task_counts += torch.bincount(batch['task_id'], minlength=len(model.cfgs))
     if len(batches) == 1:
         batch = batches[0]
         with autocast_for(model):
             h, z = model.visual(batch['pixels'], batch['position'])
-            task_loss, values = model.task_loss(z, batch, count)
+            task_loss, packed = model.task_loss(z, batch, count)
         result, all_h, all_z = model.regularization(h, z, step, batch['position'])
         # all_gather backward sums the replicated regularizer gradients. Scaling
         # by world size and SUM-reducing parameter gradients gives the exact
@@ -265,10 +269,10 @@ def backward_step(model, batches, step, *, log_spectrum):
         STEP_LAYOUT['nonfinite'] = STEP_LAYOUT['nonfinite'] | ~torch.isfinite(loss.detach()) \
             if 'nonfinite' in STEP_LAYOUT else ~torch.isfinite(loss.detach())
         loss.backward()
-        metrics = values
     else:
         if world_size() != 1:
             raise ValueError('Accumulation cells in this matrix use one GPU')
+        packed = torch.zeros((len(model.cfgs), 6), device=device, dtype=torch.float32)
         cached_h, cached_z, random_states = [], [], []
         for batch in batches:
             state = (torch.get_rng_state(), torch.cuda.get_rng_state(device) if device.type == 'cuda' else None)
@@ -305,14 +309,13 @@ def backward_step(model, batches, step, *, log_spectrum):
                 raise FloatingPointError('Nonfinite accumulated objective')
             loss.backward()
             offset += n
-            for i in metrics:
-                metrics[i] += values[i]
+            packed += values
     for normalizer in norms(model):
         normalizer.commit_step()
     if world_size() > 1:
-        dist.all_reduce(task_counts)
-        for value in metrics.values():
-            dist.all_reduce(value)
+        dist.all_reduce(packed)
+    task_counts = packed[:, 0].long()
+    metrics = dict(enumerate(packed[:, 1:].unbind(0)))
     diagnostics = {k: v.detach() for k, v in result.items() if torch.is_tensor(v) and v.numel() == 1}
     diagnostics['regularizer_loss'] = diagnostics['loss']
     data_loss = sum(values[0] + model.cfgs[i].loss.intent.local_weight * values[1]
