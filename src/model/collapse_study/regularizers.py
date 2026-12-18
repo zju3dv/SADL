@@ -559,7 +559,17 @@ class CanonicalCapacityMatching(nn.Module):
         return super()._apply(fn, recurse=recurse)
 
     def _collapse_reference(self, values: torch.Tensor) -> torch.Tensor:
-        """Return ``D(0)`` without perturbing the training RNG stream."""
+        """Return ``D(0)`` without perturbing the training RNG stream.
+
+        ``D(0)`` depends on the shape of ``values`` (SIGReg scales with the
+        batch size), so the cached reference is only reused for the shape it
+        was computed for.
+        """
+        shape = tuple(values.shape)
+        if getattr(self, "_collapse_reference_shape", None) != shape:
+            self._output_collapse_reference.fill_(float("nan"))
+            self._collapse_reference_valid = False
+            self._collapse_reference_shape = shape
         cached = self._output_collapse_reference
         fast_linalg = _capacity_fast_linalg_enabled()
         if fast_linalg and self._collapse_reference_valid:
